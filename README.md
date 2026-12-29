@@ -55,6 +55,10 @@ latter is produced if the key is pressed while <kbd>Shift</kbd> is active. To yi
 For instance `&uc 0xE4 0xC4` yields `ä` (`U+00E4`) when pressed by itself and yields `Ä` (`U+00C4`)
 when `Shift` is active. By contrast, `&uc 0xe4 0` always yields `ä`.
 
+ZMK's [Caps Word](https://zmk.dev/docs/keymaps/behaviors/caps-word) yields `CP2` too, but only if
+Unicode lists it as the capital of `CP1`. Symbols don't change: `&uc 0xA7 0xA3` stays `§`.
+Input systems that end a code point with <kbd>Space</kbd> or <kbd>Return</kbd> also end the word.
+
 Code points must be in the range of `0x00` to `0x10FFFF`. Leading zeros can be omitted without loss;
 i.e., `&uc 0xE4 0` is equivalent to `&uc 0x00E4 0`.
 

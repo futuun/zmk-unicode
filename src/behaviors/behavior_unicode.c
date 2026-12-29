@@ -11,6 +11,8 @@
 #include <zephyr/logging/log.h>
 #include <zmk/behavior.h>
 #include <zmk/behavior_queue.h>
+#include <zmk/event_manager.h>
+#include <zmk/events/keycode_state_changed.h>
 #include <zmk/hid.h>
 #include <zmk/keys.h>
 
@@ -251,6 +253,41 @@ void unicode_input_system_set(struct behavior_unicode_data_t *data, int mode) {
     data->mode = mode;
 }
 
+#if DT_HAS_COMPAT_STATUS_OKAY(zmk_behavior_caps_word)
+#include <zmk-unicode/capitals.h>
+
+extern const struct zmk_listener zmk_listener_behavior_caps_word;
+
+// ZMK has no way to ask if Caps Word is active, so see if it shifts a letter.
+static bool is_caps_word_active(void) {
+    struct zmk_keycode_state_changed_event letter = {
+        .header = {.event = &zmk_event_zmk_keycode_state_changed},
+        .data = {.usage_page = HID_USAGE_KEY, .keycode = HID_USAGE_KEY_KEYBOARD_A, .state = true},
+    };
+
+    zmk_listener_behavior_caps_word.callback(&letter.header);
+    return (letter.data.implicit_modifiers & (MOD_LSFT | MOD_RSFT)) != 0;
+}
+
+// Tells ä Ä from a pair of symbols like § £.
+static bool is_capital_of(uint32_t capital, uint32_t small) {
+    int32_t distance = small - capital;
+
+    for (size_t i = 0; i < ARRAY_SIZE(small_letters); i++) {
+        uint32_t first = small_letters[i].first;
+
+        if (IN_RANGE(small, first, small_letters[i].last) &&
+            distance == small_letters[i].distance && (distance != 1 || (small - first) % 2 == 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+#else
+static bool is_caps_word_active(void) { return false; }
+static bool is_capital_of(uint32_t capital, uint32_t small) { return false; }
+#endif
+
 static int on_unicode_binding_pressed(struct zmk_behavior_binding *binding,
                                       struct zmk_behavior_binding_event event) {
     const struct device *dev = zmk_behavior_get_binding(binding->behavior_dev);
@@ -262,7 +299,8 @@ static int on_unicode_binding_pressed(struct zmk_behavior_binding *binding,
     }
 
     // Process unicode input.
-    bool shifted = (zmk_hid_get_explicit_mods() & (MOD_LSFT | MOD_RSFT)) != 0;
+    bool shifted = (zmk_hid_get_explicit_mods() & (MOD_LSFT | MOD_RSFT)) != 0 ||
+                   (is_capital_of(binding->param2, binding->param1) && is_caps_word_active());
     if (shifted && binding->param2 != UC_NONE) {
         unicode_process_input(&event, binding->param2);
     } else {

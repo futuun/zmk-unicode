@@ -5,7 +5,7 @@
 # dependencies = ["requests", "tabulate"]
 # ///
 
-"""Generate zmk-unicode headers for all Unicode blocks."""
+"""Generate zmk-unicode headers for all Unicode blocks, and the capitals for Caps Word."""
 
 import argparse
 import re
@@ -22,8 +22,9 @@ REQUESTS_ATTEMPTS = 3
 
 UD_VERSION = ud.unidata_version
 BLOCKS_URL = f"https://unicode.org/Public/{UD_VERSION}/ucd/Blocks.txt"
+UNICODE_DATA_URL = f"https://unicode.org/Public/{UD_VERSION}/ucd/UnicodeData.txt"
 PREAMBLE = f"""/*
- * Unicode keys for U+{{start}} .. U+{{end}}
+ * {{title}}
  *
  * This file was generated from Unidata {UD_VERSION} with the following license:
  *
@@ -73,17 +74,28 @@ PREAMBLE = f"""/*
 #pragma once
 
 """
+CAPITALS = """#include <stdint.h>
+
+// Small letters from first to last, and how far they are from their capitals. At a distance of 1
+// they alternate with their capitals, so only every other code point is a small letter.
+static const struct {{
+    uint32_t first, last;
+    int32_t distance;
+}} small_letters[] = {{
+{rows}
+}};
+"""
 
 
 def sanitize(name):
     return re.sub(r"[^\w]+", "_", name)
 
 
-def fetch_blocks(retry=0):
+def fetch(url, retry=0):
     if retry == 0:
-        print("Fetching blocks... ", end="")
+        print(f"Fetching {url.split('/')[-1]}... ", end="")
     try:
-        response = requests.get(BLOCKS_URL, timeout=REQUESTS_TIMEOUT)
+        response = requests.get(url, timeout=REQUESTS_TIMEOUT)
         if response.status_code == 200:
             print("done")
             return response.text
@@ -91,9 +103,9 @@ def fetch_blocks(retry=0):
         pass
     if retry < REQUESTS_ATTEMPTS:
         print("failed. Retrying... ", end="")
-        return fetch_blocks(retry=retry + 1)
+        return fetch(url, retry=retry + 1)
     print("failed")
-    raise ConnectionError("Failed to fetch blocks")
+    raise ConnectionError(f"Failed to fetch {url}")
 
 
 class Char:
@@ -193,10 +205,50 @@ def write_block(block_data, start, end, name, outdir):
                 f"// {m['glyph']}",
             ]
         )
-    preamble = PREAMBLE.format(start=start, end=end)
+    preamble = PREAMBLE.format(title=f"Unicode keys for U+{start} .. U+{end}")
     table = tabulate(macros, tablefmt="plain")
     file = outdir / (sanitize(name).lower() + ".h")
     file.write_text(preamble + table + "\n")
+
+
+def read_capitals(unicode_data):
+    """Pair small letters with their capitals."""
+    pairs = set()
+    for line in unicode_data.splitlines():
+        code, _, category, *_, upper, lower, _ = line.split(";")
+        if category == "Ll" and upper:
+            pairs.add((int(code, 16), int(upper, 16)))
+        # i and ß don't name İ and ẞ as capitals, but İ and ẞ name them as small letters.
+        if category == "Lu" and lower:
+            pairs.add((int(lower, 16), int(code, 16)))
+    return pairs
+
+
+def make_runs(pairs):
+    """Join neighboring small letters that are the same distance from their capitals."""
+    runs = []  # [first small letter, last one, distance]
+    for distance, small in sorted((small - capital, small) for small, capital in pairs):
+        step = 2 if distance == 1 else 1  # Ā ā Ă ă, but А Б В ... а б в
+        if runs and runs[-1][1:] == [small - step, distance]:
+            runs[-1][1] = small
+        else:
+            runs.append([small, small, distance])
+    return sorted(runs)
+
+
+def write_capitals(runs, file):
+    rows = []
+    for first, last, distance in runs:
+        if first == last:
+            glyphs = f"{chr(first)} {chr(first - distance)}"
+        else:
+            glyphs = f"{chr(first)}-{chr(last)} {chr(first - distance)}-{chr(last - distance)}"
+        rows.append((f"{{0x{first:X}, 0x{last:X}, {distance}}},", glyphs))
+    # One space before the longest row's comment, as clang-format aligns them
+    width = max(len(row) for row, _ in rows) + 1
+    lines = "\n".join(f"    {row:{width}}// {glyphs}" for row, glyphs in rows)
+    preamble = PREAMBLE.format(title="Small letters and their capitals, for Caps Word")
+    file.write_text(preamble + CAPITALS.format(rows=lines))
 
 
 if __name__ == "__main__":
@@ -204,10 +256,11 @@ if __name__ == "__main__":
         description="Convert zmk-helper to zmk-unicode macros"
     )
     parser.add_argument("-o", "--out", required=True)
+    parser.add_argument("-c", "--capitals", required=True)
     args = parser.parse_args()
     outdir = Path(args.out)
 
-    blocks = fetch_blocks()
+    blocks = fetch(BLOCKS_URL)
     pattern = re.compile(r"([0-9A-F]+)\.\.([0-9A-F]+);\ (\S.*\S)")
     print("Parsing blocks... ", end="")
     for block in blocks.splitlines():
@@ -216,4 +269,9 @@ if __name__ == "__main__":
             block_data = parse_block(int(start, 16), int(end, 16))
             if block_data:
                 write_block(block_data, start, end, name, outdir)
+    print("done")
+
+    unicode_data = fetch(UNICODE_DATA_URL)
+    print("Writing capitals... ", end="")
+    write_capitals(make_runs(read_capitals(unicode_data)), Path(args.capitals))
     print("done")
